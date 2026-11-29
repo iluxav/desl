@@ -322,6 +322,7 @@ impl Store {
                 subagents: serde_json::from_str(&r.get::<_, String>(12)?).unwrap_or_default(),
                 open_forms: Vec::new(),
                 screen_asks: false,
+                background: 0,
                 named: r.get(13)?,
                 latest: r.get(14)?,
                 git: GitState::default(),
@@ -654,6 +655,7 @@ mod tests {
             subagents: Vec::new(),
             open_forms: Vec::new(),
             screen_asks: false,
+            background: 0,
             latest: None,
             git: GitState::default(),
         }

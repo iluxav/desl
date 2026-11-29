@@ -108,6 +108,9 @@ pub enum Reading {
     },
     /// The agent's own short title for the conversation, written into its session file.
     Title(String),
+    /// How many tasks the agent runs in the background now, changed: shells and helper agents
+    /// it started and did not hear the end of yet.
+    Background(u32),
 }
 
 /// Turns an agent's session file into events, one line at a time, as the agent appends them.

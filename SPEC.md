@@ -111,11 +111,15 @@ Status words, used identically in the thread list, the CLI and notifications:
 
 | Status | Meaning | Colour role |
 | --- | --- | --- |
-| working | The agent is generating or running a tool | accent |
+| working | The agent is generating or running a tool, or work it left running in the background (a shell, a helper agent) has not ended | accent |
 | waiting | The agent asked a question, needs an approval, or put a form in front of the user | warning |
 | idle | The last turn finished, nothing pending | muted |
 | failed | The agent process exited abnormally | critical |
 | detached | Pane is running but no client is attached | muted |
+
+A thread working only on its background work takes prompts as an idle one does: its agent is free.
+
+**Notifications.** When a thread's agent ends work that took 10 seconds or more, the desktop shows one notification (`notify-send` on Linux, `osascript` on macOS): `Claude finished · desl` in bold, under it the thread's title, how long it worked and its latest highlight; `stopped on an error` in place of `finished` for a failed one. Work the user stopped, and a turn shorter than that, end with none. Off with `notifications.finished = false`.
 
 Verbs in commands and help follow the agents' own grammar: `resume`, `clear`, `compact`, `export`, `model` keep their Claude Code and Codex meanings. desl adds `switch`, `fork`, `brief`, `worktree`, `attach`, `detach`. Never use "session" for a desl thread or "thread" for an agent's native session.
 
@@ -536,7 +540,7 @@ The install script never needs sudo, prints what it will do before doing it, and
 | `$XDG_RUNTIME_DIR/desl.sock` | Daemon socket |
 | `<repo>/.desl/config.toml` | Per-project settings, safe to commit |
 
-**Configuration.** TOML, every key optional, every default sane. Read today: `general.prefix`, `general.default_agent`, `permissions.default_mode`, `worktrees.dir`, `worktrees.branch_prefix` and `web.open_on_form`; the other keys below are accepted and reported by `desl config show` as not used yet, and an unknown key or a line desl cannot read is reported there and in the key line at start, never guessed at. `keys.toml` remaps come later. Project config overrides user config. `desl config show` prints the effective configuration with the source of each value.
+**Configuration.** TOML, every key optional, every default sane. Read today: `general.prefix`, `general.default_agent`, `permissions.default_mode`, `worktrees.dir`, `worktrees.branch_prefix`, `web.open_on_form` and `notifications.finished`; the other keys below are accepted and reported by `desl config show` as not used yet, and an unknown key or a line desl cannot read is reported there and in the key line at start, never guessed at. `keys.toml` remaps come later. Project config overrides user config. `desl config show` prints the effective configuration with the source of each value.
 
 ```
 [general]
@@ -565,6 +569,9 @@ branch_prefix = "desl/"
 
 [web]
 open_on_form = true       # a form pushed while no desl web page is open opens the browser on it
+
+[notifications]
+finished = true           # a desktop notification when a thread's agent ends its work
 ```
 
 **Environment.** `DESL_HOME` overrides all paths at once (for CI and tests). `NO_COLOR`, `TERM`, `COLORTERM` and `$EDITOR` are honoured. `DESL_SOCKET` points a client at a non-default daemon. `DESL_THREAD` is set by the daemon, not the user: the thread a terminal belongs to ("Agents drive desl").
@@ -585,7 +592,7 @@ Each diamond is a gate: the phase after it does not start until the gate's test 
 
 **Phase 2, panes and worktrees (weeks 9 to 11).** Threads for agents without an adapter (splits and zoom shipped in phase 1), shell panes, worktree-per-thread with `desl diff` and `desl pr`, idle process reaping. Gate: 20 concurrent threads across 5 worktrees for 8 hours with no orphaned processes, no lost events and memory within budget.
 
-**Phase 3, reach (weeks 12 to 15).** Remote TCP mode with pairing, Windows support, `desl export`/`import` for moving threads between machines, agent-written briefs for the fallback, third-party adapter protocol with one community adapter (OpenCode) built against it, notifications (desktop and terminal). Gate: a thread started on a laptop is continued on a server from a phone browser's SSH client; an external contributor ships an adapter without touching core.
+**Phase 3, reach (weeks 12 to 15).** Remote TCP mode with pairing, Windows support, `desl export`/`import` for moving threads between machines, agent-written briefs for the fallback, third-party adapter protocol with one community adapter (OpenCode) built against it, notifications in the terminal (the desktop ones came in phase 1). Gate: a thread started on a laptop is continued on a server from a phone browser's SSH client; an external contributor ships an adapter without touching core.
 
 After phase 3: team features (shared briefs, thread links), a web client on the same protocol, and whatever the community asks for loudest.
 

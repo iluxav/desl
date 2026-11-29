@@ -262,7 +262,7 @@ fn prefix(paths: &Paths) -> String {
 
 fn thread_line(t: &Thread) -> String {
     let name = if t.name.is_empty() { "new" } else { &t.name };
-    format!("{} {:<9} {:<12} {:<8} {}", t.status.glyph(), t.id, name, t.status.word(), t.active_agent)
+    format!("{} {:<9} {:<12} {:<8} {}", t.shown().glyph(), t.id, name, t.shown().word(), t.active_agent)
 }
 
 pub fn status(paths: &Paths, out: &Out) -> Result<()> {
@@ -355,7 +355,7 @@ pub fn thread_show(paths: &Paths, out: &Out, thread: &str) -> Result<()> {
         out.value(&json!({ "thread": t, "events": events }));
         return Ok(());
     }
-    println!("{} · {} · {} · {}", t.id, t.active_agent, t.status.word(), t.project_id);
+    println!("{} · {} · {} · {}", t.id, t.active_agent, t.shown().word(), t.project_id);
     for b in t.bindings.values() {
         println!(
             "  {}: model {} · session {} · seen {} of {} events",
@@ -605,8 +605,9 @@ pub fn send(paths: &Paths, out: &Out, thread: &str, prompt: &str) -> Result<()> 
                     return Ok(());
                 }
                 Status::Failed => bail!("{} failed. `desl thread show {}` has what it said.", thread.active_agent, t.id),
-                // The turn ended, and nothing queued is about to start.
-                _ if thread.queued.is_empty() => return Ok(()),
+                // The turn ended, nothing queued is about to start, and no work it left running
+                // in the background will start another.
+                _ if thread.queued.is_empty() && thread.background == 0 => return Ok(()),
                 _ => {}
             },
             ServerFrame::Event { change: Change::Bye } => bail!("The desl daemon was stopped."),
@@ -619,7 +620,7 @@ pub fn send(paths: &Paths, out: &Out, thread: &str, prompt: &str) -> Result<()> 
                 };
                 conn.call(Command::View { thread_id: t.id.clone() })?;
                 // The turn may have ended while nobody was listening.
-                if sent && ws.threads.iter().find(|x| x.id == t.id).is_none_or(|x| !x.status.busy() && x.queued.is_empty()) {
+                if sent && ws.threads.iter().find(|x| x.id == t.id).is_none_or(|x| !x.shown().busy() && x.queued.is_empty()) {
                     if streaming {
                         println!();
                     }
@@ -1031,6 +1032,8 @@ pub fn config_show(paths: &Paths, out: &Out) -> Result<()> {
         ("permissions.default_mode", c.default_mode.clone().unwrap_or_else(|| "edits".into())),
         ("worktrees.dir", c.worktree_dir.clone()),
         ("worktrees.branch_prefix", c.branch_prefix.clone()),
+        ("web.open_on_form", c.open_on_form.to_string()),
+        ("notifications.finished", c.notify_finished.to_string()),
     ];
     if out.json {
         out.value(&json!({

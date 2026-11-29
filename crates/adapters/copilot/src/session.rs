@@ -364,6 +364,7 @@ mod tests {
                 Reading::Idle => "idle".into(),
                 Reading::Settings { .. } => "settings".into(),
                 Reading::Title(_) => "title".into(),
+                Reading::Background(n) => format!("background {n}"),
             })
             .collect()
     }

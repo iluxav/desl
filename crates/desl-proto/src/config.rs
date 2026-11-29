@@ -17,6 +17,8 @@ pub struct Config {
     pub branch_prefix: String,
     /// Open the browser on a form an agent pushes when no desl web page is open.
     pub open_on_form: bool,
+    /// A desktop notification when a thread's agent finishes its work.
+    pub notify_finished: bool,
     /// `section.key = value  # source` for every key set by a file.
     pub set: Vec<(String, String, String)>,
     /// Lines that were not understood, as sentences.
@@ -60,6 +62,7 @@ impl Default for Config {
             worktree_dir: ".worktrees".into(),
             branch_prefix: "desl/".into(),
             open_on_form: true,
+            notify_finished: true,
             set: Vec::new(),
             problems: Vec::new(),
         }
@@ -141,6 +144,16 @@ pub fn apply(into: &mut Config, text: &str, source: &str) {
                 }
                 _ => {
                     into.problems.push(format!("{source} line {}: open_on_form is true or false, not {v}.", n + 1));
+                    continue;
+                }
+            },
+            "notifications.finished" => match v.as_str() {
+                "true" | "false" => {
+                    into.notify_finished = v == "true";
+                    true
+                }
+                _ => {
+                    into.problems.push(format!("{source} line {}: finished is true or false, not {v}.", n + 1));
                     continue;
                 }
             },

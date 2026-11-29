@@ -7,6 +7,12 @@ All notable changes to desl are recorded here. The format follows
 
 ### Added
 
+- A desktop notification when a thread's agent ends its work: `Claude finished · desl`, the
+  thread's title, how long it worked and its latest highlight. Not for work you stopped or a
+  turn under 10 seconds; off with `notifications.finished = false`.
+- A Claude thread stays working while the shells and helper agents it started in the background
+  run, and through the turns it takes when they end; it takes prompts all the same.
+  `desl prompt` waits for that work too.
 - desl web's tasks are read whole, edited and added on the page. A click on a task opens it over
   the conversation, with its full title and its description; Edit changes its title, kind,
   status, priority and description, and + adds a task. An agent's change to the same task

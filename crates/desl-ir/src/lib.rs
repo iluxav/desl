@@ -459,6 +459,14 @@ pub struct Thread {
     /// question while none came yet (docs/design/2026-11-22-highlights.md).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest: Option<String>,
+    /// Work its agent left running in the background when its turn ended (Claude Code's
+    /// background shells and agents): while any runs, the thread shows as working.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub background: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// A form the thread's agent put in front of the user that is not answered yet.
@@ -498,6 +506,12 @@ impl Thread {
             Status::Waiting => self.open_forms.is_empty() || self.pending_approval.is_some(),
             _ => false,
         }
+    }
+
+    /// The status the user is shown: an agent whose turn ended while work it started in the
+    /// background still runs is working. Its agent is free all the same: a prompt goes in.
+    pub fn shown(&self) -> Status {
+        if self.status == Status::Idle && self.background > 0 { Status::Working } else { self.status }
     }
 
     pub fn binding(&self, agent: &str) -> Option<&Binding> {

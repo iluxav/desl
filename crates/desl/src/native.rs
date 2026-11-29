@@ -1591,7 +1591,7 @@ impl Client {
             self.dirty = true;
         }
         if self.sidebar_on
-            && self.threads.iter().any(|t| t.status == Status::Working)
+            && self.threads.iter().any(|t| t.shown() == Status::Working)
             && self.painted.elapsed() >= Duration::from_millis(120)
         {
             self.dirty = true;

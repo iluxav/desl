@@ -450,7 +450,7 @@ fn status_icon(t: &Thread, pulse: f32) -> (&'static str, Style) {
     let (icon, _) = agent_icon(&t.active_agent);
     let icon = if theme::nerd() { icon } else { text_icon(&t.active_agent) };
     let rgb = agent_rgb(&t.active_agent);
-    let style = match t.status {
+    let style = match t.shown() {
         Status::Working => theme::faded(rgb, 0.3 + 0.7 * pulse),
         Status::Waiting => theme::warning(),
         Status::Failed => theme::critical(),
@@ -698,7 +698,7 @@ fn main_panel(f: &mut Frame, v: &View, p: &PaneView, focused: bool, area: Rect) 
         let fit = |level: usize, place_w: usize| -> usize {
             let right = match (p.scrolled > 0, level) {
                 (true, _) => format!(" ↑ {} lines · wheel down to follow ", p.scrolled).width(),
-                (false, 0..=2) => 4 + t.status.word().width() + 1 + t.id.width() + 1,
+                (false, 0..=2) => 4 + t.shown().word().width() + 1 + t.id.width() + 1,
                 (false, 3..=4) => 3 + t.id.width() + 1,
                 _ => 3,
             } + if yolo && p.scrolled == 0 { YOLO.width() } else { 0 };
@@ -733,9 +733,9 @@ fn main_panel(f: &mut Frame, v: &View, p: &PaneView, focused: bool, area: Rect) 
             if yolo {
                 r.push(Span::styled(YOLO, theme::warning().add_modifier(Modifier::BOLD)));
             }
-            r.push(Span::styled(icons::status(t.status).to_string(), glyph_style(t.status)));
+            r.push(Span::styled(icons::status(t.shown()).to_string(), glyph_style(t.shown())));
             if level <= 2 {
-                r.push(Span::styled(format!(" {}", t.status.word()), theme::dim()));
+                r.push(Span::styled(format!(" {}", t.shown().word()), theme::dim()));
             }
             if level <= 4 {
                 r.push(Span::styled(format!(" {}", t.id), theme::muted()));

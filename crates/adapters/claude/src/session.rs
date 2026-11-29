@@ -7,6 +7,7 @@ use crate::parse::Parser;
 use desl_ir::adapter::{AdapterEvent, CopyItem, Reading, SessionReader, copy_items, new_uuid};
 use desl_ir::{EventKind, tool};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 fn home() -> PathBuf {
@@ -46,15 +47,37 @@ pub struct Reader {
     model: Option<String>,
     /// Read a subagent's file, whose every line is a sidechain, instead of a session's.
     sidechain: bool,
+    /// The tasks Claude Code runs in the background, by its id, until it says they ended.
+    background: BTreeSet<String>,
 }
 
 impl Reader {
     pub fn new(cwd: &Path) -> Reader {
-        Reader { parser: Parser::new(cwd), model: None, sidechain: false }
+        Reader { parser: Parser::new(cwd), model: None, sidechain: false, background: BTreeSet::new() }
     }
     pub fn subagent(cwd: &Path) -> Reader {
-        Reader { parser: Parser::new(cwd), model: None, sidechain: true }
+        Reader { parser: Parser::new(cwd), model: None, sidechain: true, background: BTreeSet::new() }
     }
+
+    /// The count of background tasks, when `change` changed it.
+    fn background(&mut self, change: impl FnOnce(&mut BTreeSet<String>) -> bool) -> Option<Reading> {
+        let changed = change(&mut self.background);
+        changed.then_some(Reading::Background(self.background.len() as u32))
+    }
+}
+
+/// The task a `<task-notification>` says ended: Claude Code writes one when a background shell
+/// or agent finishes, fails or stops with nothing of its own still running.
+fn notified(text: &str) -> Option<&str> {
+    let rest = text.trim_start().strip_prefix("<task-notification>")?;
+    let id = rest.split("<task-id>").nth(1)?.split("</task-id>").next()?.trim();
+    (!id.is_empty()).then_some(id)
+}
+
+/// The task a tool result started in the background: a shell's `backgroundTaskId`, an agent's
+/// `agentId` with `status: async_launched`.
+fn launched(result: &Value) -> Option<&str> {
+    result["backgroundTaskId"].as_str().or_else(|| (result["status"] == "async_launched").then(|| result["agentId"].as_str()).flatten())
 }
 
 /// `/effort` answers "Set effort level to high (saved as your default …)".
@@ -71,6 +94,16 @@ impl SessionReader for Reader {
             return Vec::new();
         }
         match v.get("type").and_then(Value::as_str) {
+            // A notification that came in mid-turn is queued, then taken into the turn.
+            Some("queue-operation") => {
+                let Some(id) = v["content"].as_str().and_then(notified) else { return Vec::new() };
+                return self.background(|b| b.remove(id)).into_iter().collect();
+            }
+            Some("user") if v["message"]["content"].as_str().and_then(notified).is_some() => {
+                // One that came while Claude was idle starts a turn of its own, with no prompt.
+                let id = v["message"]["content"].as_str().and_then(notified).unwrap_or_default().to_string();
+                return std::iter::once(Reading::Working).chain(self.background(|b| b.remove(&id))).collect();
+            }
             Some("user") => {
                 // Claude Code writes its compaction summary in the user's place, also while the
                 // session sits idle (2.1.325 compacts before the prompt cache expires). It is
@@ -151,6 +184,15 @@ impl SessionReader for Reader {
         }
         // The session file names the structured result `toolUseResult`; the stream, `tool_use_result`.
         if let Some(r) = v.get("toolUseResult").cloned() {
+            if let Some(id) = launched(&r) {
+                let id = id.to_string();
+                out.extend(self.background(|b| b.insert(id)));
+            }
+            // A background task stopped by Claude is not notified.
+            if let Some(id) = r["message"].as_str().and_then(|m| m.strip_prefix("Successfully stopped task: ")) {
+                let id = id.split_whitespace().next().unwrap_or_default().to_string();
+                out.extend(self.background(|b| b.remove(&id)));
+            }
             v["tool_use_result"] = r;
         }
         out.extend(self.parser.line(&v).into_iter().filter_map(|e| match e {
@@ -338,6 +380,7 @@ mod tests {
                 Reading::Idle => "idle".into(),
                 Reading::Settings { .. } => "settings".into(),
                 Reading::Title(_) => "title".into(),
+                Reading::Background(n) => format!("background {n}"),
             })
             .collect();
         assert_eq!(names, ["working", "user_message", "tool_call", "tool_result", "assistant_message", "idle"]);
@@ -379,6 +422,50 @@ mod tests {
                 &Reading::Settings { model: None, effort: Some("high".into()) }
             ]
         );
+    }
+
+    #[test]
+    fn background_shells_and_agents_are_counted_until_claude_hears_they_ended() {
+        let result = |id: &str, r: &str| {
+            format!(
+                r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"{id}","content":"started"}}]}},"toolUseResult":{r}}}"#
+            )
+        };
+        let note = |id: &str| format!("<task-notification>\n<task-id>{id}</task-id>\n<status>completed</status>\n</task-notification>");
+        let shell = result("toolu_1", r#"{"stdout":"","stderr":"","interrupted":false,"backgroundTaskId":"b1"}"#);
+        let agent = result("toolu_2", r#"{"isAsync":true,"status":"async_launched","agentId":"a2","description":"Look around"}"#);
+        let other = result("toolu_3", r#"{"isAsync":true,"status":"async_launched","agentId":"a3"}"#);
+        let stop = result("toolu_4", r#"{"message":"Successfully stopped task: a3 (sleep 100)","task_id":"a3"}"#);
+        // Taken into a turn under way: queued, then removed from the queue.
+        let queued = serde_json::to_string(&json!({"type":"queue-operation","operation":"enqueue","content":note("b1")})).unwrap();
+        let unqueued = serde_json::to_string(&json!({"type":"queue-operation","operation":"remove","content":note("b1")})).unwrap();
+        // Heard while Claude was idle: a turn of its own.
+        let woke = serde_json::to_string(
+            &json!({"type":"user","message":{"role":"user","content":note("a2")},"origin":{"kind":"task-notification"}}),
+        )
+        .unwrap();
+        let got = read(&[
+            &shell,
+            &agent,
+            &other,
+            r#"{"type":"system","subtype":"turn_duration","durationMs":4000}"#,
+            &queued,
+            &unqueued,
+            &stop,
+            &woke,
+            r#"{"type":"system","subtype":"turn_duration","durationMs":4000}"#,
+        ]);
+        let counts: Vec<String> = got
+            .iter()
+            .filter_map(|r| match r {
+                Reading::Background(n) => Some(n.to_string()),
+                Reading::Working => Some("working".into()),
+                Reading::Idle => Some("idle".into()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(counts, ["1", "2", "3", "idle", "2", "1", "working", "0", "idle"]);
+        assert!(!got.iter().any(|r| matches!(r, Reading::Event(EventKind::UserMessage { .. }))), "a notification is no prompt: {got:?}");
     }
 
     #[test]

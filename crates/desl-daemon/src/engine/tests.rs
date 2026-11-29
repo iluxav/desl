@@ -49,6 +49,9 @@ impl SessionReader for FakeReader {
             "idle" => return vec![Reading::Idle],
             _ => {}
         }
+        if let Some(n) = line.strip_prefix("background ").and_then(|n| n.parse().ok()) {
+            return vec![Reading::Background(n)];
+        }
         serde_json::from_str(line).map(Reading::Event).into_iter().collect()
     }
 }
@@ -443,6 +446,82 @@ fn a_new_session_in_the_same_interface_updates_status_and_keeps_both_histories()
     r.engine.follow_running_session(&t, ("fake-session".into(), old));
     r.engine.poll_tail(&t);
     assert_eq!(r.events(&t), events);
+}
+
+#[test]
+fn background_work_keeps_a_thread_working_and_its_end_shows_on_the_desktop() {
+    use std::io::Write;
+    let mut r = rig("background-work");
+    let t = r.t.clone();
+    r.claude.lock().unwrap().reads_file = true;
+    let notes = Arc::new(Mutex::new(Vec::new()));
+    let seen = notes.clone();
+    r.engine.set_notifier(Box::new(move |n: &crate::notify::Note| seen.lock().unwrap().push(n.clone())));
+    let file = PathBuf::from(r.thread(&t).cwd).join("fake-session.jsonl");
+    let write = |line: &str| std::fs::OpenOptions::new().create(true).append(true).open(&file).unwrap().write_all(line.as_bytes()).unwrap();
+    write("working\n");
+    let i = r.engine.idx(&t).unwrap();
+    r.engine.follow(i, SystemTime::now(), Vec::new());
+    r.engine.poll_tail(&t);
+    assert_eq!(r.thread(&t).shown(), Status::Working);
+    // The work began a minute ago.
+    r.engine.worked_since.insert(t.clone(), Instant::now() - Duration::from_secs(60));
+
+    write("background 2\nidle\n");
+    r.engine.poll_tail(&t);
+    let thread = r.thread(&t);
+    assert_eq!((thread.status, thread.shown(), thread.background), (Status::Idle, Status::Working, 2));
+    assert!(!thread.mid_turn(), "a prompt goes in while the background work runs");
+    let bar = desl_proto::view::sidebar(&r.engine.projects, &r.engine.threads, 0, |_| true);
+    let row = &bar.projects[0].threads[0];
+    assert_eq!(row.word, "working");
+    assert!(notes.lock().unwrap().is_empty(), "the work goes on in the background");
+
+    write("background 0\n");
+    r.engine.poll_tail(&t);
+    assert_eq!(r.thread(&t).shown(), Status::Idle);
+    let notes = notes.lock().unwrap().clone();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].summary.starts_with("Claude finished · "), "{notes:?}");
+    assert!(notes[0].body.contains("after 1 minute."), "{notes:?}");
+}
+
+#[test]
+fn work_the_user_stopped_or_turned_off_ends_with_no_notification() {
+    use std::io::Write;
+    let mut r = rig("background-quiet");
+    let t = r.t.clone();
+    r.claude.lock().unwrap().reads_file = true;
+    let notes = Arc::new(Mutex::new(0));
+    let seen = notes.clone();
+    r.engine.set_notifier(Box::new(move |_: &crate::notify::Note| *seen.lock().unwrap() += 1));
+    let file = PathBuf::from(r.thread(&t).cwd).join("fake-session.jsonl");
+    let write = |line: &str| std::fs::OpenOptions::new().create(true).append(true).open(&file).unwrap().write_all(line.as_bytes()).unwrap();
+    let interrupt = serde_json::to_string(&EventKind::Interrupt).unwrap();
+    write("working\n");
+    let i = r.engine.idx(&t).unwrap();
+    r.engine.follow(i, SystemTime::now(), Vec::new());
+    r.engine.poll_tail(&t);
+    r.engine.worked_since.insert(t.clone(), Instant::now() - Duration::from_secs(60));
+    write(&format!("{interrupt}\nidle\n"));
+    r.engine.poll_tail(&t);
+    assert_eq!(*notes.lock().unwrap(), 0, "the user stopped it");
+    // Work of a few seconds is still on the user's screen.
+    write("working\n");
+    r.engine.poll_tail(&t);
+    write("idle\n");
+    r.engine.poll_tail(&t);
+    assert_eq!(*notes.lock().unwrap(), 0, "a short turn");
+    let dir = PathBuf::from(r.thread(&t).cwd);
+    let file_cfg = dir.join("config.toml");
+    std::fs::write(&file_cfg, "[notifications]\nfinished = false\n").unwrap();
+    r.engine.set_config_file(file_cfg);
+    write("working\n");
+    r.engine.poll_tail(&t);
+    r.engine.worked_since.insert(t.clone(), Instant::now() - Duration::from_secs(60));
+    write("idle\n");
+    r.engine.poll_tail(&t);
+    assert_eq!(*notes.lock().unwrap(), 0, "turned off");
 }
 
 #[test]

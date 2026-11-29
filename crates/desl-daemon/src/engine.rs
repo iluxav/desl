@@ -87,6 +87,9 @@ pub enum Msg {
 /// What opens the browser on a thread's form.
 pub type PageOpener = Box<dyn Fn(&str)>;
 
+/// What shows a desktop notification.
+pub type Notifier = Box<dyn Fn(&crate::notify::Note)>;
+
 struct Client {
     out: Outbox,
     /// What it said it is in `hello`: `tui`, `cli`, `web`.
@@ -263,6 +266,12 @@ pub struct Engine {
     page_opener: Option<PageOpener>,
     /// When the browser was last opened for a form: once in a while, while the page loads.
     page_opened: Option<Instant>,
+    /// Shows a desktop notification; tests watch it instead. None: the desktop's own.
+    notifier: Option<Notifier>,
+    /// Since when each thread has been shown working, for the notification when it ends.
+    worked_since: HashMap<String, Instant>,
+    /// Threads whose turn the user stopped: its end is no news.
+    stopped: HashSet<String>,
     ticks: u64,
     pub stopping: bool,
     /// A handover asked for and not yet made.
@@ -474,6 +483,9 @@ impl Engine {
             task_stamps: HashMap::new(),
             page_opener: None,
             page_opened: None,
+            notifier: None,
+            worked_since: HashMap::new(),
+            stopped: HashSet::new(),
             ticks: 0,
             stopping: false,
             handover: None,
@@ -593,6 +605,44 @@ impl Engine {
     /// Instead of opening the browser, calls `open` with the thread (tests).
     pub fn set_page_opener(&mut self, open: PageOpener) {
         self.page_opener = Some(open);
+    }
+
+    /// Instead of the desktop's notifications, calls `show` with each (tests).
+    pub fn set_notifier(&mut self, show: Notifier) {
+        self.notifier = Some(show);
+    }
+
+    /// Thread `i` is shown as it is now: when its agent's work of at least [`notify::AT_LEAST`]
+    /// just ended, and the user did not stop it, the desktop says so, unless turned off.
+    fn notify_end(&mut self, i: usize) {
+        let t = &self.threads[i];
+        let shown = t.shown();
+        if shown.busy() {
+            self.worked_since.entry(t.id.clone()).or_insert_with(Instant::now);
+            return;
+        }
+        let Some(since) = self.worked_since.remove(&t.id) else { return };
+        let stopped = self.stopped.remove(&t.id);
+        if stopped || !is_agent(&t.active_agent) || since.elapsed() < crate::notify::AT_LEAST {
+            return;
+        }
+        let project = self.projects.iter().find(|p| p.id == t.project_id);
+        if !self.settings(project.map(|p| Path::new(&p.path))).notify_finished {
+            return;
+        }
+        let name = desl_proto::view::project_name(project.map_or(&t.project_id, |p| &p.path));
+        let note = crate::notify::finished(
+            &t.active_agent,
+            &name,
+            desl_proto::view::title(t),
+            since.elapsed(),
+            shown == Status::Failed,
+            t.latest.as_deref(),
+        );
+        match &self.notifier {
+            Some(show) => show(&note),
+            None => crate::notify::show(&note),
+        }
     }
 
     /// A form was pushed on `thread_id`: when no desl web page is open, the browser opens on
@@ -717,8 +767,9 @@ impl Engine {
         if let Err(e) = self.store.put_thread(&self.threads[i]) {
             tracing::error!(thread = thread_id, "could not write the thread: {e:#}");
         }
+        self.notify_end(i);
         let thread = self.threads[i].clone();
-        let status = thread.status;
+        let status = thread.shown();
         self.broadcast(Change::Thread { thread: Box::new(thread) });
         if !status.busy() || status == Status::Waiting {
             let (ready, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiters).into_iter().partition(|(_, _, t)| t == thread_id);
@@ -898,6 +949,7 @@ impl Engine {
             subagents: Vec::new(),
             open_forms: Vec::new(),
             screen_asks: false,
+            background: 0,
             latest: None,
         };
         let id = thread.id.clone();
@@ -1344,6 +1396,8 @@ impl Engine {
                 title_asked: None,
             },
         );
+        // A new reader has heard of no background work.
+        self.threads[i].background = 0;
     }
 
     // ---- handing every terminal to the next daemon (SPEC.md "Upgrades") ------------------------
@@ -1692,6 +1746,11 @@ impl Engine {
         for r in readings {
             match r {
                 Reading::Event(kind) => {
+                    match &kind {
+                        EventKind::Interrupt => _ = self.stopped.insert(thread_id.to_string()),
+                        EventKind::UserMessage { .. } => _ = self.stopped.remove(thread_id),
+                        _ => {}
+                    }
                     if let EventKind::UserMessage { text, .. } = &kind
                         && self.threads[i].name.is_empty()
                     {
@@ -1704,6 +1763,7 @@ impl Engine {
                     self.awaiting_turn.remove(thread_id);
                 }
                 Reading::Idle => self.threads[i].status = Status::Idle,
+                Reading::Background(n) => self.threads[i].background = n,
                 Reading::Title(title) => {
                     self.retitle(i, &title);
                 }
@@ -1977,6 +2037,7 @@ impl Engine {
         b.seen_up_to = head;
         b.last_used_at = ts;
         self.threads[i].status = Status::Idle;
+        self.threads[i].background = 0;
         let brief_event_id = p.brief.as_ref().and_then(|text| {
             let token_estimate = projector::estimate_tokens(text);
             self.append(thread_id, EventKind::Brief { text: text.clone(), token_estimate, covers_range: (1, head), delta: false })
@@ -2123,10 +2184,14 @@ impl Engine {
         // What the agent wrote last, before it is forgotten.
         self.poll_tail(thread_id);
         self.tails.remove(thread_id);
+        // Its background work ended with it.
         if let Ok(i) = self.idx(thread_id)
-            && self.threads[i].status.busy()
+            && (self.threads[i].status.busy() || self.threads[i].background > 0)
         {
-            self.threads[i].status = Status::Idle;
+            if self.threads[i].status.busy() {
+                self.threads[i].status = Status::Idle;
+            }
+            self.threads[i].background = 0;
             self.persist(thread_id);
         }
         let code = self.ptys.get_mut(thread_id).and_then(|(_, p)| p.exit_code());
@@ -3431,6 +3496,7 @@ impl Engine {
             subagents: Vec::new(),
             open_forms: Vec::new(),
             screen_asks: false,
+            background: 0,
             latest: parent.latest.clone(),
             // The copy's agent may title it apart from the parent.
             named: false,

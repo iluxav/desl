@@ -6,6 +6,7 @@ pub mod engine;
 pub mod files;
 pub mod git;
 pub mod handover;
+pub mod notify;
 pub mod picture;
 pub mod projector;
 pub mod pty;

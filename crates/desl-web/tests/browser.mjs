@@ -553,6 +553,7 @@ test('sidebars restore visibility and widths without squeezing the conversation'
 
 test('mobile and light layouts keep the editor and both reopen controls reachable', async (t) => {
   const { page } = await fixture(t, { viewport: { width: 390, height: 844 }, colorScheme: 'light', isMobile: true });
+  await page.getByRole('button', { name: 'Expand right sidebar', exact: true }).click();
   await prompts(page);
   await add(page, 'A reusable review prompt with enough text to wrap across several lines in the narrow sidebar.');
   await edit(page);
@@ -562,6 +563,100 @@ test('mobile and light layouts keep the editor and both reopen controls reachabl
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.screenshot({ path: '/tmp/desl-web-prompts-desktop.png', fullPage: true });
+});
+
+const talk = Array.from({ length: 12 }, (_, i) => [
+  { kind: 'user', text: `Question ${i} about the page at a small width`, event: i * 2 + 1 },
+  { kind: 'assistant', text: `Answer ${i}: a reply long enough to wrap over a few lines of a narrow window, with \`code\` in it.`, event: i * 2 + 2 },
+]).flat();
+
+test('at phone width the conversation fills the page and each column opens over it', async (t) => {
+  const { page, publish } = await fixture(t, { viewport: { width: 390, height: 844 }, conversation: talk,
+    tasks: [{ id: 4, title: 'A task to read', type: 'task', status: 'todo', priority: 'medium', body: 'Its text.' }] });
+  const [side, wait, scrim] = ['#projects', '#wait', '#scrim'].map((s) => page.locator(s));
+  const focused = () => page.evaluate(() => document.activeElement.id);
+  await page.locator('#conv .item').first().waitFor();
+  assert.deepEqual([await side.isVisible(), await wait.isVisible(), await scrim.isVisible()], [false, false, false]);
+  const main = await page.locator('.main').boundingBox();
+  assert.equal(main.width, 390);
+  assert.equal(main.y + main.height, 844, 'the conversation reaches the bottom of the window');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight), true);
+
+  // Open, the projects cover the conversation without moving it; a pick closes them.
+  await page.getByRole('button', { name: 'Expand projects sidebar', exact: true }).click();
+  assert.equal(await side.isVisible(), true);
+  assert.deepEqual(await page.locator('.main').boundingBox(), main);
+  assert.equal(await page.locator('#main').evaluate((e) => e.inert), true);
+  await page.locator('#projects .row').nth(1).click();
+  assert.equal(await side.isVisible(), false);
+  assert.match(await page.locator('#head').textContent(), /Second thread/);
+  assert.equal(await page.locator('#main').evaluate((e) => e.inert), false);
+
+  // Only one is open at a time; esc and a click beside it close it and give the focus back.
+  await page.getByRole('button', { name: 'Expand projects sidebar', exact: true }).click();
+  await page.getByRole('button', { name: 'Expand right sidebar', exact: true }).click();
+  assert.deepEqual([await side.isVisible(), await wait.isVisible()], [false, true]);
+  await page.locator('#t-find').fill('nothing');
+  await page.keyboard.press('Escape');
+  assert.equal(await wait.isVisible(), true, 'esc clears the search first');
+  await page.locator('#t-find').fill('');
+  await page.keyboard.press('Escape');
+  assert.equal(await wait.isVisible(), false);
+  assert.equal(await focused(), 'toggle-wait');
+  await page.getByRole('button', { name: 'Expand right sidebar', exact: true }).click();
+  await page.mouse.click(10, 500);
+  assert.equal(await wait.isVisible(), false);
+
+  // A task opens in the middle, which the column gives way to.
+  await page.locator('#toggle-wait').click();
+  await page.locator('#t-project').selectOption('one');
+  await page.getByRole('button', { name: 'Open #4: A task to read', exact: true }).click();
+  assert.deepEqual([await wait.isVisible(), await page.locator('#taskview').isVisible()], [false, true]);
+  await page.locator('#task-close').click();
+
+  // The waiting count leads to what waits, and a line there to its thread.
+  const next = structuredClone(view);
+  next.waiting = ['t-one'];
+  next.forms = [{ form_id: 'f-1', thread_id: 't-one', title: 'Which way?', project: 'First', age: '1m' }];
+  publish(next);
+  await page.locator('#waiting-pill').click();
+  await page.getByRole('button', { name: 'Form: Which way?', exact: true }).click();
+  assert.equal(await wait.isVisible(), false);
+  assert.match(await page.locator('#head').textContent(), /First thread/);
+
+  // Nothing of it is remembered: a reload shows the conversation.
+  await page.locator('#toggle-projects').click();
+  await page.reload();
+  await page.locator('#link[data-state="connected"]').waitFor();
+  assert.equal(await side.isVisible(), false);
+});
+
+test('between phone and desktop width the projects stay beside the conversation and the right column opens over it', async (t) => {
+  const { page } = await fixture(t, { viewport: { width: 1000, height: 800 }, conversation: talk });
+  assert.deepEqual([await page.locator('#projects').isVisible(), await page.locator('#wait').isVisible()], [true, false]);
+  assert.equal(await page.locator('#grip-wait').isVisible(), false);
+  assert.ok((await page.locator('.main').boundingBox()).width >= 700);
+  await page.getByRole('button', { name: 'Expand right sidebar', exact: true }).click();
+  await prompts(page);
+  await page.getByRole('button', { name: 'Add prompt', exact: true }).click();
+  await page.locator('#prompt-text').fill('A draft');
+  // Widened, both stand beside it again; narrowed, they are put away and the draft is kept.
+  await page.setViewportSize({ width: 1300, height: 800 });
+  await page.locator('#grip-wait').waitFor();
+  assert.deepEqual([await page.locator('#wait').isVisible(), await page.locator('#scrim').isVisible()], [true, false]);
+  assert.equal(await page.locator('#main').evaluate((e) => e.inert), false);
+  assert.ok((await page.locator('.main').boundingBox()).width >= 360);
+  await page.setViewportSize({ width: 600, height: 800 });
+  await page.locator('#projects').waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('#wait').isVisible(), false);
+  await page.locator('#toggle-wait').click();
+  assert.equal(await page.locator('#prompt-text').inputValue(), 'A draft');
+  // What was collapsed on a wide window is that window's: here the columns open all the same.
+  await page.setViewportSize({ width: 1300, height: 800 });
+  await page.getByRole('button', { name: 'Collapse projects sidebar', exact: true }).click();
+  await page.setViewportSize({ width: 600, height: 800 });
+  await page.locator('#toggle-projects').click();
+  assert.equal(await page.locator('#projects').isVisible(), true);
 });
 
 async function projectAction(page, name, action) {

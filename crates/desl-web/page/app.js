@@ -301,6 +301,8 @@ function current() {
 }
 
 function select(id) {
+  // Picked in a panel over the conversation: the panel gives way to what was picked.
+  closeDrawer();
   const target = threads().find(({ t }) => t.id === id);
   // An explicit jump from Waiting or a task must leave its selected row reachable.
   if (target && projectHidden(target.p)) state.showHidden = true;
@@ -580,6 +582,7 @@ function drawWaiting() {
     top.append(el('span', 'form-mark', '▣'), el('span', 'title', f.title), el('span', 'age', f.age));
     line.append(top, el('span', 'wait-where', `${found ? found.t.title : f.thread_id} · ${f.project}`));
     line.addEventListener('click', () => {
+      closeDrawer();
       state.toForm = f.form_id;
       if (state.selected === f.thread_id) goToForm();
       else select(f.thread_id);
@@ -653,6 +656,7 @@ function showScreen(id) {
 
 /** A waiting thread's own screen, with the keys: it is answered there. */
 function openScreen(id) {
+  closeDrawer();
   if (state.selected !== id) select(id);
   setView('screen');
 }
@@ -1212,7 +1216,8 @@ function drawTasks() {
     },
     select: (id) => select(id),
     action: taskAction,
-    open: (t, project, anchor) => taskView.open(project, t.id, anchor),
+    // With the column closed its row has no place to put a question under: it goes in the middle.
+    open: (t, project, anchor) => taskView.open(project, t.id, closeDrawer() ? null : anchor),
     isOpen: (projectId, id) => taskView.isOpen(projectId, id),
   });
 }
@@ -1255,7 +1260,7 @@ function setupTaskView() {
   $('task-add').addEventListener('click', (e) => {
     const project = addTarget();
     if (!project) return notice('Open a directory first: a task belongs to a project.', true);
-    taskView.add(project, e.currentTarget);
+    taskView.add(project, closeDrawer() ? null : e.currentTarget);
   });
 }
 
@@ -1430,6 +1435,7 @@ async function showDiff(t, project) {
     body.append(el('span', kind, `${l}\n`));
   }
   if (reply.ok.more) body.append(el('span', 'more', `… ${reply.ok.more} more lines`));
+  closeDrawer();
   $('diffview').hidden = false;
   $('diff-close').focus();
 }
@@ -1968,18 +1974,88 @@ const COLLAPSED = 'desl-web-collapsed';
 const savedCollapsed = readJson(COLLAPSED);
 const collapsed = { projects: savedCollapsed?.projects === true, wait: savedCollapsed?.wait === true };
 
+// Where a column has no room beside the conversation it opens over it instead, one at a time and
+// closed until asked for: the right one first, the projects at phone width too.
+const OVER = { projects: NARROW, wait: window.matchMedia('(max-width: 1099px)') };
+/** The column open over the conversation now: `projects`, `wait` or none. */
+let drawer = null;
+
 function columnVisibility(column) {
-  const hidden = collapsed[column] === true;
+  const over = OVER[column].matches;
+  const hidden = over ? drawer !== column : collapsed[column] === true;
   const button = $(`toggle-${column}`);
   const name = column === 'projects' ? 'projects sidebar' : 'right sidebar';
   $(column).hidden = hidden;
-  $(column === 'projects' ? 'grip-side' : 'grip-wait').hidden = hidden;
+  $(column).classList.toggle('over', over);
+  $(column).inert = drawer !== null && drawer !== column;
+  $(column === 'projects' ? 'grip-side' : 'grip-wait').hidden = hidden || over;
+  button.classList.toggle('opens-over', over);
   button.setAttribute('aria-expanded', String(!hidden));
   button.setAttribute('aria-label', `${hidden ? 'Expand' : 'Collapse'} ${name}`);
   button.title = `${hidden ? 'Expand' : 'Collapse'} ${name}`;
 }
 
+/** Draws both columns as `drawer` says; what lies under an open one takes no keys or clicks. */
+function drawDrawer() {
+  $('scrim').hidden = drawer === null;
+  $('main').inert = drawer !== null;
+  for (const column of Object.keys(OVER)) columnVisibility(column);
+}
+
+/**
+ * Closes the column open over the conversation; true when there was one. `back` gives the keys
+ * back: to the agent's screen when it is shown, else to the button that opens the column.
+ */
+function closeDrawer(back = false) {
+  if (!drawer) return false;
+  const column = drawer;
+  const held = $(column).contains(document.activeElement);
+  if (held) document.activeElement.blur();
+  drawer = null;
+  drawDrawer();
+  if (back) {
+    if (shownView() === 'screen' && !NARROW.matches) screen.focus();
+    else $(`toggle-${column}`).focus({ preventScroll: true });
+  }
+  return true;
+}
+
+function setupDrawers() {
+  $('scrim').addEventListener('click', () => closeDrawer(true));
+  // Esc closes it, after what is open inside it: a search with text in it, a task's Start panel.
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !drawer || e.defaultPrevented || pop.isOpen()) return;
+    if (e.target.closest?.('.tpanel') || (e.target.type === 'search' && e.target.value)) return;
+    e.preventDefault();
+    closeDrawer(true);
+  });
+  // The waiting count leads to the list it counts, wherever that is.
+  $('waiting-pill').addEventListener('click', () => {
+    if ($('wait').hidden) toggleColumn('wait');
+    $('wait').scrollTop = 0;
+  });
+  for (const [column, query] of Object.entries(OVER)) {
+    query.addEventListener('change', () => {
+      if (drawer === column) drawer = null;
+      drawDrawer();
+      fitColumns();
+    });
+  }
+}
+
 function toggleColumn(column) {
+  if (OVER[column].matches) {
+    if (drawer === column) {
+      closeDrawer(true);
+      return;
+    }
+    drawer = column;
+    drawDrawer();
+    $(column).focus({ preventScroll: true });
+    return;
+  }
+  // Beside an open one: that one closes, and this one shows.
+  closeDrawer();
   collapsed[column] = !collapsed[column];
   const panel = $(column);
   if (collapsed[column] && panel.contains(document.activeElement)) $(`toggle-${column}`).focus();
@@ -2030,7 +2106,8 @@ function setWidth(id, px) {
   const c = COLUMNS[id];
   const grip = $(id);
   const other = Object.keys(COLUMNS).find((k) => k !== id);
-  const otherWidth = $(COLUMNS[other].column).getBoundingClientRect().width;
+  const beside = $(COLUMNS[other].column);
+  const otherWidth = beside.classList.contains('over') ? 0 : beside.getBoundingClientRect().width;
   const most = Math.max(c.least, Math.min(window.innerWidth * 0.45, window.innerWidth - otherWidth - MIDDLE_LEAST - 2));
   const width = Math.floor(Math.min(Math.max(px ?? c.usual, c.least), most));
   document.documentElement.style.setProperty(c.prop, `${width}px`);
@@ -2049,7 +2126,7 @@ function fitColumns(preferred = 'grip-side') {
     const wanted = saved[c.store || id];
     widths[id] = Math.max(c.least, Math.min(Number.isFinite(wanted) ? wanted : c.usual, window.innerWidth * 0.45));
   }
-  const visible = Object.keys(COLUMNS).filter((id) => !$(COLUMNS[id].column).hidden);
+  const visible = Object.keys(COLUMNS).filter((id) => !$(COLUMNS[id].column).hidden && !$(COLUMNS[id].column).classList.contains('over'));
   let excess = visible.reduce((sum, id) => sum + widths[id], 0) - (window.innerWidth - MIDDLE_LEAST - 2);
   for (const id of [...visible.filter((id) => id !== preferred), ...visible.filter((id) => id === preferred)]) {
     const shrink = Math.min(Math.max(0, excess), widths[id] - COLUMNS[id].least);
@@ -2121,6 +2198,7 @@ function main() {
     return;
   }
   setupSidebars();
+  setupDrawers();
   resizable();
   setupScreenPane();
   setupKeys();

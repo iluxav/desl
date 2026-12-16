@@ -67,9 +67,11 @@
 
 html { height: 100%; }
 
-/* At phone width the page grows and scrolls as one; wider, each column scrolls by itself. */
+/* The page is as tall as the window at every width; each column scrolls by itself. */
 body {
-  min-height: 100%;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
   margin: 0;
   display: flex;
   flex-direction: column;
@@ -104,6 +106,7 @@ code, .mono { font-family: var(--mono); }
   padding: 3px 12px;
   font-size: 13px;
   font-weight: 600;
+  white-space: nowrap;
 }
 .link { display: inline-flex; align-items: center; gap: 6px; color: var(--dim); font: 12px var(--mono); }
 .link .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
@@ -115,60 +118,45 @@ code, .mono { font-family: var(--mono); }
 .icon-button:hover { background: var(--hover); color: var(--text); }
 .icon-button:disabled { opacity: 0.4; }
 .icon-button.copied, .icon-button.copied:hover { color: var(--ok); }
-.sidebar-toggle[aria-expanded="false"] { color: var(--accent); background: var(--selected); }
+.sidebar-toggle[aria-expanded="false"]:not(.opens-over) { color: var(--accent); background: var(--selected); }
 .sidebar-toggle[aria-expanded="false"] svg { transform: scaleX(-1); }
 
-/* Three columns; they stack at phone width. None is wider than the window: long names are
-   cut with an ellipsis instead. */
-.cols { flex: 1; display: flex; flex-wrap: wrap; min-height: 0; }
+/* Three columns. The outer two keep the widths the user dragged them to; without room for one
+   beside the conversation it opens over it (`.over`, app.js). None is wider than the window:
+   long names are cut with an ellipsis instead. */
+.cols { flex: 1; display: flex; min-height: 0; position: relative; isolation: isolate; overflow: hidden; }
 .side, .main, .wait { min-width: 0; }
 .side {
-  flex: 1 1 260px;
+  flex: 0 0 var(--side-w, 280px);
+  max-width: 45vw;
   container-type: inline-size;
   display: flex;
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
   background: var(--panel);
-  border-right: 1px solid var(--line);
 }
-.main { flex: 999 1 520px; min-width: 0; display: flex; flex-direction: column; border-right: 1px solid var(--line); }
-.wait { flex: 1 1 280px; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; background: var(--panel); }
-@media (min-width: 900px) {
-  body { height: 100vh; overflow: hidden; }
-  .main, .wait { overflow: auto; max-height: 100%; }
-  .cols { overflow: hidden; flex-wrap: nowrap; }
-  /* Side by side, the two outer columns keep the widths the user dragged them to. */
-  .side { flex: 0 0 var(--side-w, 280px); max-width: 45vw; border-right: 0; }
-  .wait { flex: 0 0 var(--wait-w, 460px); max-width: 50vw; }
-  .main { flex: 1 1 0; border-right: 0; }
-}
+/* Isolated: nothing in it, the agent's screen included, is drawn over an open column. */
+.main { flex: 1 1 0; min-width: 0; max-height: 100%; overflow: auto; display: flex; flex-direction: column; isolation: isolate; }
+.wait { flex: 0 0 var(--wait-w, 460px); max-width: 50vw; max-height: 100%; overflow: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; background: var(--panel); }
+.side:focus, .wait:focus { outline: none; }
+
+/* A column over the conversation: it leaves a strip of it to click on, which closes the column. */
+.side.over, .wait.over { position: absolute; top: 0; bottom: 0; z-index: 3; max-width: none; box-shadow: 0 0 40px rgb(0 0 0 / 0.45); overscroll-behavior: contain; }
+.side.over { left: 0; width: min(320px, 100% - 48px); animation: from-left 0.16s ease-out; }
+.wait.over { right: 0; width: min(460px, 100% - 48px); animation: from-right 0.16s ease-out; }
+.scrim { position: absolute; inset: 0; z-index: 2; background: rgb(0 0 0 / 0.45); animation: fade-in 0.16s ease-out; }
+@keyframes from-left { from { transform: translateX(-24px); opacity: 0; } }
+@keyframes from-right { from { transform: translateX(24px); opacity: 0; } }
+@keyframes fade-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .side.over, .wait.over, .scrim { animation: none; } }
 
 /* The line between two columns, dragged to resize them. Wider than it looks, so it is easy to
    take; the accent while it is taken or has the keys. */
-.grip { display: none; }
-@media (min-width: 900px) {
-  .grip {
-    display: block;
-    position: relative;
-    flex: 0 0 7px;
-    margin: 0 -3px;
-    z-index: 1;
-    cursor: col-resize;
-    touch-action: none;
-  }
-  .grip::before {
-    content: "";
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    left: 3px;
-    width: 1px;
-    background: var(--line);
-  }
-  .grip:hover::before, .grip:focus-visible::before, .grip.held::before { left: 2px; width: 3px; background: var(--accent); }
-  .grip:focus-visible { outline: none; }
-}
+.grip { position: relative; flex: 0 0 7px; margin: 0 -3px; z-index: 1; cursor: col-resize; touch-action: none; }
+.grip::before { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 1px; background: var(--line); }
+.grip:hover::before, .grip:focus-visible::before, .grip.held::before { left: 2px; width: 3px; background: var(--accent); }
+.grip:focus-visible { outline: none; }
 body.resizing { cursor: col-resize; user-select: none; }
 
 .label {
@@ -310,9 +298,6 @@ body.resizing { cursor: col-resize; user-select: none; }
 
 /* The middle column is the conversation. */
 .pane { flex: 1; min-height: 0; position: relative; display: flex; }
-/* At phone width the columns stack: the conversation scrolls in a box of its own, so the waiting
-   list below it is a short scroll away. */
-@media (max-width: 899px) { .pane { flex: none; height: 72vh; } }
 
 /* The whole conversation, as the terminal's history shows it. */
 .conv-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
@@ -678,7 +663,7 @@ button.ttitle { border: 0; background: transparent; padding: 0; color: inherit; 
 body.wide .form-card { max-width: none; }
 body.wide .fw-preview-box { height: 62vh; }
 /* Only while a preview, and so its Narrow button, is on screen: another thread shows the list. */
-@media (min-width: 900px) { body.wide:has(#conv .fw-wide) .wait, body.wide:has(#conv .fw-wide) #grip-wait { display: none; } }
+body.wide:has(#conv .fw-wide) .wait:not(.over), body.wide:has(#conv .fw-wide) #grip-wait { display: none; }
 .quiet { margin: 0; color: var(--muted); font-size: 12.5px; }
 
 /* Buttons. */
@@ -703,20 +688,35 @@ body.wide .fw-preview-box { height: 62vh; }
 .notice.error { color: var(--crit); }
 
 /* No key in the address. */
-.nokey { position: fixed; inset: 0; display: grid; place-items: center; background: var(--bg); padding: 16px; }
+.nokey { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; background: var(--bg); padding: 16px; }
 .nokey-box { max-width: 520px; }
 .nokey h1 { font-size: 22px; margin: 0 0 8px; }
 .nokey p { color: var(--dim); margin: 0; }
 
 @media (max-width: 899px) {
-  .top { padding: 10px 16px; }
-  .top { gap: 8px; flex-wrap: wrap; }
+  .top { padding: 8px 12px; gap: 8px; }
   .top .crumb { display: none; }
-  .side { border-right: 0; border-bottom: 1px solid var(--line); }
-  .project-list { flex: 0 1 auto; max-height: 40vh; }
-  .main { border-right: 0; }
-  .body { padding: 18px 16px; }
+  .head { padding: 8px 12px; gap: 6px 12px; }
+  .conv-tools, .task-top, .diff-top { padding-left: 12px; padding-right: 12px; }
+  .conv { padding: 4px 12px 20px; }
+  .task-scroll, .diff-body { padding-left: 12px; padding-right: 12px; }
   .notice { padding: 8px 16px; }
+}
+
+/* A phone: the search shares its row with the tool calls box, and the indicators of the thread
+   wrap without the dots between them. */
+@media (max-width: 599px) {
+  .head .sep { display: none; }
+  .head-left, .head-right { gap: 4px 10px; }
+  .conv-tools { gap: 8px 12px; }
+  #conv-find { flex: 1 1 160px; }
+  .item-assistant { padding: 0 4px 0 12px; }
+  .item-tool { margin-left: 12px; }
+  #t-project, #t-more { flex: 1 1 40%; max-width: none; }
+  #t-find { order: 1; flex: 1 1 100%; }
+  .tpanel { width: min(300px, 100vw - 72px); }
+  /* The dot says connected; anything else is said in words. */
+  .link[data-state="connected"] #link-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 
 /* The actions on threads (docs/design/2026-11-24-web-alone.md). */

@@ -7,6 +7,10 @@ All notable changes to desl are recorded here. The format follows
 
 ### Added
 
+- desl web fits small windows. Without room for them beside the conversation, the right column
+  (below 1100 px) and the projects (below 900 px) are closed and open over it from the icons in
+  the header; a pick, esc or a click beside them closes them. The conversation has the whole page
+  at phone width, where the columns used to stack. A click on the waiting count shows what waits.
 - A desktop notification when a thread's agent ends its work: `Claude finished · desl`, the
   thread's title, how long it worked and its latest highlight. Not for work you stopped or a
   turn under 10 seconds; off with `notifications.finished = false`.

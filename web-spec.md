@@ -122,8 +122,18 @@ desl's own.
 | Bottom | A sentence from desl, for a few seconds, when it has one to say (why an action was refused, what a switch did), and nothing otherwise. The page has no prompt box of its own: the agent is prompted on its Screen, in its own input |
 
 The look follows `SPEC.md`'s "Visual language" and borrows the layout from T3 Code, as the TUI
-does. The page has a light and a dark version, following the browser's setting. At phone width
-the columns stack and the conversation scrolls in a box of its own.
+does. The page has a light and a dark version, following the browser's setting.
+
+**Small widths.** A column with no room beside the conversation is closed and opens over it
+(the author's call on 2026-12-16): the right one below 1100 px, the projects too below 900. The
+page never scrolls as a whole, and the conversation keeps its size and place under an open
+column. The icons that collapse the columns open and close them here, one at a time; `esc`, a
+click beside the column, and picking a thread, a task or a waiting line in it close it too. `esc`
+first clears a search with text in it or closes a menu. While a column is open what lies under it
+takes no keys and no clicks; closing it gives the keys back. A click on the header's waiting
+count shows the waiting list at every width. Whether a column is open over the conversation is
+not kept, and what is collapsed on a wide window stays as it was there. Below 600 px the header
+shows only the dot while connected.
 
 **Resizing.** The left and right columns take the width the user drags the line beside them to
 (the author's call on 2026-11-21). A column is never narrower than its least width (180 px on the
@@ -137,10 +147,10 @@ sidebar and its resize line. The icons remain available to reopen them, with lab
 `aria-expanded` reflecting their state; `prefix b` also toggles the projects sidebar. The
 conversation takes the freed width, and reopening restores the sidebar's chosen width. Each
 sidebar's collapsed state is kept in the browser. The header's waiting count remains visible.
+Without room for a sidebar beside the conversation the same icons open it over it (Small widths).
 
 **Project sidebar.** Open a directory and Show hidden projects stay in a fixed toolbar above
-the list; only the list scrolls vertically. At phone width the list is capped at 40% of the
-viewport height. Folder, branch and action icons share a line style. Every project header is
+the list; only the list scrolls vertically. Folder, branch and action icons share a line style. Every project header is
 one compact row: folder, name, optional branch and change count, and actions. A thread's line is
 28px high, and projects sit 12px apart. The full directory
 path appears on hover; projects without a branch leave no empty metadata row. Below 240px,

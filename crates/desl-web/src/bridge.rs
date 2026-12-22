@@ -171,6 +171,17 @@ pub(crate) async fn serve(mut ws: WebSocket, s: Shared) {
                         let _ = tx.send(json!({ "type": "dirs", "id": page_id, "dirs": dirs })).await;
                     });
                 }
+                // The finder's `create` row: the bridge makes the directory, on the daemon's machine.
+                Some(Ok(Message::Text(t))) if make_asked(t.as_str()).is_some() => {
+                    let Some((page_id, path)) = make_asked(t.as_str()) else { continue };
+                    let answer = match make_dir(&path) {
+                        Ok(made) => json!({ "type": "made", "id": page_id, "path": path, "made": made, "error": null }),
+                        Err(e) => json!({ "type": "made", "id": page_id, "path": path, "made": false, "error": e }),
+                    };
+                    if say(&mut ws, answer).await.is_err() {
+                        break;
+                    }
+                }
                 Some(Ok(Message::Text(t))) if conversation_asked(t.as_str()).is_some() => {
                     let Some((page_id, thread_id, ask)) = conversation_asked(t.as_str()) else { continue };
                     match log.as_mut().filter(|l| l.thread_id == thread_id) {
@@ -229,6 +240,37 @@ pub(crate) async fn serve(mut ws: WebSocket, s: Shared) {
 fn dirs_asked(text: &str) -> Option<Value> {
     let v: Value = serde_json::from_str(text).ok()?;
     (v.get("type").and_then(Value::as_str) == Some("dirs")).then(|| v.get("id").cloned().unwrap_or(Value::Null))
+}
+
+/// `{"type": "make", "id": …, "path": …}`: the page's id and the directory to make.
+fn make_asked(text: &str) -> Option<(Value, String)> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    if v.get("type").and_then(Value::as_str) != Some("make") {
+        return None;
+    }
+    Some((v.get("id").cloned().unwrap_or(Value::Null), v.get("path").and_then(Value::as_str).unwrap_or_default().to_string()))
+}
+
+/// Makes `path` and the directories above it that are missing: true when it was not there.
+pub(crate) fn make_dir(path: &str) -> Result<bool, String> {
+    let p = std::path::Path::new(path);
+    let home = std::env::var("HOME").ok().filter(|h| !h.is_empty());
+    let shown = match home.as_deref().and_then(|h| path.strip_prefix(h)) {
+        Some(rest) if rest.starts_with('/') => format!("~{rest}"),
+        _ => path.to_string(),
+    };
+    if !p.is_absolute() {
+        return Err(format!("{shown} is not a full path. Type one like ~/src/app."));
+    }
+    if p.is_dir() {
+        return Ok(false);
+    }
+    if p.exists() {
+        return Err(format!("{shown} is a file, not a directory. Type another name."));
+    }
+    std::fs::create_dir_all(p)
+        .map_err(|e| format!("Could not make {shown} ({e}). Check that you can write there, or type another path."))?;
+    Ok(true)
 }
 
 /// `{"type": "conversation", "id": …, "thread_id": …, "from": …, "event": …}`: the page's id, the

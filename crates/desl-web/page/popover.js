@@ -210,10 +210,38 @@ export function homeOf(all) {
   return d ? d.path.slice(0, d.path.length - (d.shown.length - 1)) : '';
 }
 
+/** What was typed as the name of a directory to make, when it can be one: no slash, not `~`, `.` or `..`. */
+export function newName(query) {
+  const q = query.trim();
+  if (!q || q.includes('/') || q.startsWith('~') || q === '.' || q === '..' || /[\x00-\x1f]/.test(q)) return null;
+  return q;
+}
+
+/**
+ * The folders a new directory is offered in, as the TUI's finder picks them: those holding the
+ * projects (two points each) and recent directories (one), at least two points, the most first
+ * and three at most; the home folder when none has. Hidden folders and the root are left out.
+ */
+export function homes(all, home) {
+  const count = new Map();
+  for (const d of all) {
+    const points = d.note === 'project' ? 2 : d.note === 'recent' ? 1 : 0;
+    const cut = d.path.lastIndexOf('/');
+    if (!points || cut <= 0) continue;
+    const parent = d.path.slice(0, cut);
+    if (parent.split('/').some((c) => c.startsWith('.'))) continue;
+    count.set(parent, (count.get(parent) || 0) + points);
+  }
+  const out = [...count].filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([d]) => d);
+  return out.length ? out : home ? [home] : [];
+}
+
 /**
  * The directory finder: `dirs` (a promise of `{path, shown, note}`, best first) filtered as the
- * user types; a typed path (`/srv/app`, `~/src/x`) can be opened as it is. `pick(path)` runs on
- * enter or a click, with the full path.
+ * user types; a typed path (`/srv/app`, `~/src/x`) can be opened as it is, and made when it is
+ * not there. A name no listed directory has is offered to be made in the busiest folders.
+ * `pick(path, {make, shown})` runs on enter or a click, with the full path; `make` when the
+ * directory is to be made if it is missing.
  */
 export function finder({ title, dirs, pick }) {
   let home = '';
@@ -222,7 +250,7 @@ export function finder({ title, dirs, pick }) {
   box.append(el('div', 'pop-title', title));
   const input = el('input');
   input.type = 'text';
-  input.placeholder = 'Type to filter, or a path like ~/src/app';
+  input.placeholder = 'Type to filter, a new name, or a path like ~/src/app';
   input.setAttribute('aria-label', 'Directory');
   const list = el('div', 'pop-list');
   list.append(el('p', 'pop-text', 'Reading the directories…'));
@@ -234,25 +262,44 @@ export function finder({ title, dirs, pick }) {
     if (!/^(\/|~(\/|$))/.test(q)) return null;
     return q.startsWith('~') && home ? home + q.slice(1) : q;
   };
+  const tilde = (p) => (home && p.startsWith(`${home}/`) ? `~${p.slice(home.length)}` : p);
+  const last = (p) => p.slice(p.lastIndexOf('/') + 1).toLowerCase();
   const draw = () => {
     const q = input.value.trim();
     const typed = typedPath();
-    let rows = typed
-      ? all.filter((d) => d.path.startsWith(typed.replace(/\/$/, '')))
-      : all
-          .map((d, i) => ({ d, i, s: score(d.shown, q) }))
-          .filter((r) => r.s !== null)
-          .sort((a, b) => (q ? b.s - a.s || a.i - b.i : a.i - b.i))
-          .map((r) => r.d);
-    rows = rows.slice(0, 50);
-    if (typed && !rows.some((d) => d.path === typed.replace(/\/$/, ''))) rows.unshift({ path: typed, shown: q, note: 'typed' });
+    let rows;
+    if (typed) {
+      const want = typed.replace(/(.)\/+$/, '$1');
+      rows = all.filter((d) => d.path.startsWith(want)).slice(0, 49);
+      // After what is there, so that enter on a partial path still takes the match.
+      if (!rows.some((d) => d.path === want)) rows.push({ path: want, shown: q, note: 'typed', make: true });
+    } else {
+      rows = all
+        .map((d, i) => ({ d, i, s: score(d.shown, q) }))
+        .filter((r) => r.s !== null)
+        .sort((a, b) => (q ? b.s - a.s || a.i - b.i : a.i - b.i))
+        .map((r) => r.d);
+      const name = newName(q);
+      const lower = name && name.toLowerCase();
+      if (name && !rows.some((d) => last(d.path) === lower)) {
+        const listed = new Set(all.map((d) => d.path));
+        const made = homes(all, home)
+          .map((d) => `${d}/${name}`)
+          .filter((p) => !listed.has(p))
+          .map((p) => ({ path: p, shown: tilde(p), label: `Create ${tilde(p)}`, note: 'new', make: true }));
+        // Below the directories whose name holds what was typed, above letters found scattered along a path.
+        const at = rows.findIndex((d) => !last(d.path).includes(lower));
+        rows.splice(at < 0 ? rows.length : at, 0, ...made);
+      }
+      rows = rows.slice(0, 50);
+    }
     buttons = rows.map((d) => {
       const b = el('button', 'pop-row');
       b.type = 'button';
-      b.append(el('span', 'pop-label', d.shown), el('span', 'pop-note', d.note));
+      b.append(el('span', 'pop-label', d.label || d.shown), el('span', 'pop-note', d.note));
       b.addEventListener('click', () => {
         close();
-        pick(d.path);
+        pick(d.path, { make: !!d.make, shown: d.shown });
       });
       return b;
     });

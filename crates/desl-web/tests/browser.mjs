@@ -41,7 +41,7 @@ after(async () => {
 });
 
 async function fixture(t, options = {}) {
-  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, permissions: ['clipboard-read', 'clipboard-write'], ...options, tasks: undefined, conversation: undefined });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, permissions: ['clipboard-read', 'clipboard-write'], ...options, tasks: undefined, conversation: undefined, dirs: undefined });
   t.after(() => context.close());
   const errors = [];
   const sockets = new Set();
@@ -55,6 +55,10 @@ async function fixture(t, options = {}) {
   // Thread t-one's conversation, windowed as the bridge does: the last 300 items, or from `from`.
   const items = options.conversation || [];
   delete options.conversation;
+  // What the finder lists, and the directories the page asked to make.
+  const dirList = options.dirs || [];
+  delete options.dirs;
+  const made = [];
   const asks = [];
   const setTasks = (next) => {
     taskList = next;
@@ -82,6 +86,11 @@ async function fixture(t, options = {}) {
         if (msg.event !== undefined) start = Math.min(start, Math.max(0, all.findIndex((i) => i.event >= msg.event)));
         while (start > 0 && all[start].kind !== 'user') start--;
         ws.send(JSON.stringify({ type: 'conversation', id: msg.id, thread_id: msg.thread_id, items: all.slice(start), start, total: all.length, highlights: [] }));
+      } else if (msg.type === 'dirs') {
+        ws.send(JSON.stringify({ type: 'dirs', id: msg.id, dirs: dirList }));
+      } else if (msg.type === 'make') {
+        made.push(msg.path);
+        ws.send(JSON.stringify({ type: 'made', id: msg.id, path: msg.path, made: true, error: null }));
       } else if (msg.command === 'remove_project') {
         commands.push(msg);
         if (!removalError) publish({ ...currentView,
@@ -122,7 +131,7 @@ async function fixture(t, options = {}) {
   const appended = (thread_id) => {
     for (const socket of sockets) socket.send(JSON.stringify({ type: 'event', change: { what: 'appended', event: { thread_id, kind: 'assistant_message' } } }));
   };
-  return { context, page: await open(), open, input, commands, publish, setTasks, tasks: () => taskList, asks, appended,
+  return { context, page: await open(), open, input, commands, publish, setTasks, tasks: () => taskList, asks, appended, made,
     refuseRemoval: (error) => { removalError = error; } };
 }
 
@@ -780,4 +789,38 @@ test('removal refusal leaves a project intact and removing the last project clea
   assert.match(await page.locator('#screen-note-text').textContent(), /Open a directory/);
   await prompts(page);
   assert.equal(await page.locator('#prompt-add').isDisabled(), true);
+});
+
+test('a name no directory has is offered to be made in the busiest folder, and enter makes it', async (t) => {
+  const d = (path, note) => ({ path, shown: path.replace('/home/u', '~'), note });
+  const dirs = [
+    d('/home/u/Projects/api', 'project'), d('/home/u/Projects/desl', 'project'), d('/home/u/Work/site', 'recent'),
+    d('/home/u/.config/hypr', 'recent'), d('/home/u/.config/waybar', 'recent'), d('/home/u/Projects/old', 'folder'),
+  ];
+  const { page, made } = await fixture(t, { dirs });
+  await page.getByRole('button', { name: /Open a directory/ }).first().click();
+  const box = page.getByLabel('Open a directory', { exact: true });
+  const field = box.getByLabel('Directory', { exact: true });
+  const rows = () => box.locator('.pop-row .pop-label').allTextContents();
+  await field.fill('desl');
+  await box.getByText('~/Projects/desl', { exact: true }).waitFor();
+  assert.deepEqual(await rows(), ['~/Projects/desl'], 'a name that is there is not offered again');
+  await field.fill('de');
+  assert.deepEqual((await rows()).slice(0, 2), ['~/Projects/desl', 'Create ~/Projects/de'], 'after the names that hold it');
+  await field.fill('newapp');
+  // ~/Projects holds two projects; ~/Work one recent directory, too few; ~/.config is hidden.
+  assert.deepEqual(await rows(), ['Create ~/Projects/newapp']);
+  await field.press('Enter');
+  await page.getByLabel('Start in newapp').waitFor();
+  assert.deepEqual(made, ['/home/u/Projects/newapp']);
+  assert.equal(await page.locator('#notice').textContent(), 'Made ~/Projects/newapp.');
+  await page.keyboard.press('Escape');
+  // A typed path comes after the directories it starts, and is made if missing.
+  await page.getByRole('button', { name: /Open a directory/ }).first().click();
+  await field.fill('~/Projects/ap');
+  assert.deepEqual(await rows(), ['~/Projects/api', '~/Projects/ap']);
+  await field.fill('~/Projects/fresh/');
+  await field.press('Enter');
+  await page.getByLabel('Start in fresh').waitFor();
+  assert.deepEqual(made, ['/home/u/Projects/newapp', '/home/u/Projects/fresh']);
 });

@@ -99,6 +99,7 @@ pub fn finder(note: &str) -> Option<&'static str> {
         "recent" => "\u{f02da}",
         "git" => "\u{f0ccf}",
         "folder" => "\u{f024b}",
+        "create" => "\u{f0257}",
         _ => "\u{f0256}",
     })
 }

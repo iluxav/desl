@@ -2,7 +2,8 @@
 //! list of the projects desl knows, the directories zoxide remembers, the git repositories
 //! under the home directory and the plain folders beside those; a typed path (`~/src/x`,
 //! `/srv`, `../y`) lists its directory instead, and tab completes it. Enter picks the
-//! highlighted directory.
+//! highlighted directory. A name or a path that is not there yet is offered to be made: a name
+//! in the folders that hold the projects and recent directories, the busiest first.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
@@ -24,6 +25,8 @@ pub enum Kind {
     /// A plain folder beside a project or a repository: where the next project is made.
     Folder,
     Dir,
+    /// Not there yet: picking it makes it.
+    New,
 }
 
 impl Kind {
@@ -34,6 +37,7 @@ impl Kind {
             Kind::Repo => "git",
             Kind::Folder => "folder",
             Kind::Dir => "",
+            Kind::New => "create",
         }
     }
 }
@@ -209,6 +213,23 @@ fn subsequence(t: &[char], q: &[char], from: usize, base: usize) -> Option<i64> 
     Some(s)
 }
 
+/// What was typed as the name of a directory to make, when it can be one: no slash, not `~`,
+/// `.` or `..`.
+fn new_name(query: &str) -> Option<&str> {
+    let q = query.trim();
+    let bad = q.is_empty() || q.contains('/') || q.starts_with('~') || q == "." || q == ".." || q.chars().any(char::is_control);
+    (!bad).then_some(q)
+}
+
+/// Makes the directory picked from a `create` row, and those above it that are missing.
+pub fn make(dir: &Path, home: Option<&Path>) -> Result<(), String> {
+    let shown = tilde(dir, home);
+    if dir.exists() && !dir.is_dir() {
+        return Err(format!("{shown} is a file, not a directory. Type another name."));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("Could not make {shown} ({e}). Check that you can write there, or type another path."))
+}
+
 impl Finder {
     /// Starts with `known`, the projects' directories; the rest arrives from a scan in the background.
     pub fn new(known: &[String]) -> Finder {
@@ -306,7 +327,11 @@ impl Finder {
                 let k = self.found.iter().find(|(q, _)| *q == p).map_or(Kind::Dir, |(_, k)| *k);
                 (p, k)
             }));
-            out.truncate(SHOWN);
+            out.truncate(SHOWN - 1);
+            // After what is there, so that enter on a partial path still takes the match.
+            if !path.exists() {
+                out.push((path, Kind::New));
+            }
             return out;
         }
         let mut scored: Vec<(i64, usize, &PathBuf, Kind)> = self
@@ -319,7 +344,50 @@ impl Finder {
         if !self.query.trim().is_empty() {
             scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         }
-        scored.into_iter().take(SHOWN).map(|(_, _, p, k)| (p.clone(), k)).collect()
+        let mut out: Vec<(PathBuf, Kind)> = scored.into_iter().map(|(_, _, p, k)| (p.clone(), k)).collect();
+        if let Some(name) = new_name(&self.query) {
+            let lower = name.to_lowercase();
+            let last = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if !out.iter().any(|(p, _)| last(p) == lower) {
+                let made: Vec<(PathBuf, Kind)> =
+                    self.homes().into_iter().map(|d| d.join(name)).filter(|p| !p.exists()).map(|p| (p, Kind::New)).collect();
+                // Below the directories whose name holds what was typed, above the letters
+                // found scattered along a path.
+                let at = out.iter().take_while(|(p, _)| last(p).contains(&lower)).count();
+                out.splice(at..at, made);
+            }
+        }
+        out.truncate(SHOWN);
+        out
+    }
+
+    /// The folders a new directory is offered in: those holding the projects (two points each)
+    /// and recent directories (one), at least two points, the most first and three at most;
+    /// the home folder when none has. Hidden folders and the filesystem root are left out.
+    fn homes(&self) -> Vec<PathBuf> {
+        let mut count: Vec<(&Path, usize)> = Vec::new();
+        for (p, k) in &self.found {
+            let points = match k {
+                Kind::Project => 2,
+                Kind::Recent => 1,
+                _ => continue,
+            };
+            let Some(parent) = p.parent().filter(|d| d.parent().is_some()) else { continue };
+            if parent.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.')) {
+                continue;
+            }
+            match count.iter_mut().find(|(d, _)| *d == parent) {
+                Some(c) => c.1 += points,
+                None => count.push((parent, points)),
+            }
+        }
+        // Stable: of two as busy, the one seen first, as the sources come best first.
+        count.sort_by_key(|c| std::cmp::Reverse(c.1));
+        let mut out: Vec<PathBuf> = count.into_iter().filter(|(_, n)| *n >= 2).take(3).map(|(d, _)| d.to_path_buf()).collect();
+        if out.is_empty() {
+            out.extend(self.home.clone());
+        }
+        out
     }
 
     /// Tab: the query becomes the highlighted directory, with a slash to go on into it.
@@ -406,7 +474,7 @@ mod tests {
         std::fs::write(dir.path().join("alfile"), "").unwrap();
         let mut f = Finder { query: format!("{}/al", dir.path().display()), cursor: 0, found: Vec::new(), scan: None, home: None };
         let names: Vec<String> = f.matches().iter().map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
-        assert_eq!(names, ["alpha", "alps"]);
+        assert_eq!(names, ["alpha", "alps", "al"], "and al itself to be made, last");
         f.complete();
         assert_eq!(f.query, format!("{}/alpha/", dir.path().display()));
         assert_eq!(f.matches()[0], (dir.path().join("alpha"), Kind::Dir), "the directory itself comes first");
@@ -440,5 +508,49 @@ mod tests {
         let mut got = repos(home.path());
         got.sort();
         assert_eq!(got, [home.path().join("a/b/c/web"), home.path().join("src/api")]);
+    }
+
+    #[test]
+    fn a_name_found_nowhere_is_offered_in_the_busiest_folders_and_a_missing_path_as_it_is() {
+        let home = Temp::new("create");
+        for d in ["Projects/api", "Projects/web", "Work/site", ".config/x", "Projects/desl"] {
+            std::fs::create_dir_all(home.path().join(d)).unwrap();
+        }
+        let h = home.path();
+        let found = vec![
+            (h.join("Projects/api"), Kind::Project),
+            (h.join("Work/site"), Kind::Recent),
+            (h.join("Projects/web"), Kind::Recent),
+            (h.join(".config/x"), Kind::Recent),
+            (h.join("Projects/desl"), Kind::Project),
+        ];
+        let mut f = Finder { query: "newapp".into(), cursor: 0, found, scan: None, home: Some(h.to_path_buf()) };
+        let new = |f: &Finder| f.matches().into_iter().filter(|(_, k)| *k == Kind::New).map(|(p, _)| p).collect::<Vec<_>>();
+        // ~/Projects has five points, ~/Work one and ~/.config is hidden.
+        assert_eq!(new(&f), [h.join("Projects/newapp")]);
+        assert_eq!(f.matches()[0].1, Kind::New, "nothing holds the name, so enter makes it");
+        // A name that a listed directory has is not offered; one that a name holds comes after it.
+        f.query = "desl".into();
+        assert!(new(&f).is_empty());
+        f.query = "de".into();
+        assert_eq!(f.matches()[0].0, h.join("Projects/desl"));
+        assert_eq!(f.matches()[1], (h.join("Projects/de"), Kind::New));
+        f.query = "a/b".into();
+        assert!(new(&f).is_empty(), "a slash without ~ or / in front is not a name");
+        // With nothing listed, the home folder.
+        let empty = Finder { query: "x".into(), cursor: 0, found: Vec::new(), scan: None, home: Some(h.to_path_buf()) };
+        assert_eq!(new(&empty), [h.join("x")]);
+        // A typed path that is not there comes after the directories it starts.
+        f.query = format!("{}/Projects/a", h.display());
+        assert_eq!(f.matches(), [(h.join("Projects/api"), Kind::Project), (h.join("Projects/a"), Kind::New)]);
+        f.query = format!("{}/Projects/api", h.display());
+        assert!(new(&f).is_empty());
+        make(&h.join("Projects/fresh/deep"), Some(h)).unwrap();
+        assert!(h.join("Projects/fresh/deep").is_dir());
+        std::fs::write(h.join("file"), "").unwrap();
+        assert_eq!(
+            make(&h.join("file"), None).unwrap_err(),
+            format!("{} is a file, not a directory. Type another name.", h.join("file").display())
+        );
     }
 }

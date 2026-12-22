@@ -7,6 +7,9 @@ All notable changes to desl are recorded here. The format follows
 
 ### Added
 
+- Open a directory makes a new one. A name no listed directory has is offered as
+  `Create ~/Projects/<name>`, in the folders that hold your projects and recent directories, the
+  busiest first; enter makes it and opens it. A typed path that is not there is made the same way.
 - desl web fits small windows. Without room for them beside the conversation, the right column
   (below 1100 px) and the projects (below 900 px) are closed and open over it from the icons in
   the header; a pick, esc or a click beside them closes them. The conversation has the whole page

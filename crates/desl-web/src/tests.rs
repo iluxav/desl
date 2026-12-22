@@ -295,6 +295,23 @@ async fn a_tab_with_the_key_sees_the_workspace_and_drives_the_daemon() {
     let dirs = next(&mut c).await;
     assert_eq!((dirs["type"].as_str(), dirs["id"].as_u64()), (Some("dirs"), Some(5)), "{dirs}");
     assert_eq!(dirs["dirs"][0], json!({ "path": "/src/desl", "shown": "/src/desl", "note": "project" }));
+    // The finder's `create` row: the bridge makes the directory and says whether it was there.
+    let fresh = std::env::temp_dir().join(format!("desl-web-make-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&fresh);
+    let path = fresh.join("app").to_string_lossy().into_owned();
+    c.send(Message::Text(json!({ "type": "make", "id": 7, "path": path }).to_string().into())).await.unwrap();
+    let made = next(&mut c).await;
+    assert_eq!((made["type"].as_str(), made["id"].as_u64(), made["made"].as_bool()), (Some("made"), Some(7), Some(true)), "{made}");
+    assert!(fresh.join("app").is_dir());
+    c.send(Message::Text(json!({ "type": "make", "id": 8, "path": path }).to_string().into())).await.unwrap();
+    assert_eq!(next(&mut c).await["made"], json!(false), "there already");
+    std::fs::write(fresh.join("file"), "").unwrap();
+    let file = fresh.join("file").to_string_lossy().into_owned();
+    c.send(Message::Text(json!({ "type": "make", "id": 9, "path": file }).to_string().into())).await.unwrap();
+    assert!(next(&mut c).await["error"].as_str().unwrap().ends_with("is a file, not a directory. Type another name."));
+    c.send(Message::Text(json!({ "type": "make", "id": 10, "path": "rel/x" }).to_string().into())).await.unwrap();
+    assert_eq!(next(&mut c).await["error"], "rel/x is not a full path. Type one like ~/src/app.");
+    let _ = std::fs::remove_dir_all(&fresh);
 }
 
 #[test]

@@ -51,7 +51,7 @@ const state = {
   awaiting: null,
   /** The prefix was pressed: the next key is the page's. */
   armed: false,
-  /** The directory lists asked for, by id. */
+  /** The directory lists, and the directories to make, asked for by id. */
   dirs: new Map(),
   showHidden: readJson('desl-web-show-hidden') === true,
 };
@@ -223,6 +223,12 @@ function handle(msg) {
       const done = state.dirs.get(msg.id);
       state.dirs.delete(msg.id);
       if (done) done(msg.dirs || []);
+      break;
+    }
+    case 'made': {
+      const done = state.dirs.get(msg.id);
+      state.dirs.delete(msg.id);
+      if (done) done(msg);
       break;
     }
     case 'event':
@@ -1686,14 +1692,33 @@ function dirs() {
   });
 }
 
-/** Opens a directory as a project: the finder, then what to start there. */
+/** Asks desl web to make a directory, on the daemon's machine: `{made}` or `{error}`. */
+function makeDir(path) {
+  return new Promise((resolve) => {
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+      resolve({ error: 'desl web is not connected to desl. Wait until it connects, then try again.' });
+      return;
+    }
+    const id = state.nextId++;
+    state.dirs.set(id, resolve);
+    state.ws.send(JSON.stringify({ type: 'make', id, path }));
+  });
+}
+
+/** Opens a directory as a project: the finder, then what to start there. A new one is made first. */
 function openDirectory() {
   pop.finder({
     title: 'Open a directory',
     dirs: dirs(),
-    pick: (path) => {
-      const name = path.replace(/\/+$/, '').split('/').pop() || path;
-      pop.menu({ title: `Start in ${name}`, rows: newRows(path.replace(/(.)\/+$/, '$1'), null) });
+    pick: async (path, { make, shown } = {}) => {
+      const dir = path.replace(/(.)\/+$/, '$1');
+      const name = dir.split('/').pop() || dir;
+      if (make) {
+        const got = await makeDir(dir);
+        if (got.error) return notice(got.error, true);
+        if (got.made) notice(`Made ${shown || dir}.`);
+      }
+      pop.menu({ title: `Start in ${name}`, rows: newRows(dir, null) });
     },
   });
 }

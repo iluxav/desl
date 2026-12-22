@@ -465,7 +465,10 @@ Screen, `?` the keys in a list that runs the one picked, the prefix again to sen
 Menus take `j`/`k` or the arrows, `enter`, `1`…`9` and `esc`, and give the keys back to the
 agent when they close. Opening a directory lists what `prefix o` lists (the projects, zoxide's
 directories, git repositories under home, the folders beside them), filtered as typed; a typed
-path opens as it is; then a menu of what to start there. A switch, a fork and a restart are for
+path opens as it is, and is made first when it is not there, after the directories it starts; a
+name no listed directory has is offered as `Create ~/Projects/<name>` in the folders `prefix o`
+offers, under the matches whose name holds it, and made when picked; then a menu of what to
+start there. A switch, a fork and a restart are for
 agents: a shell or a file manager offers only rename and close.
 
 **The bridge's own messages.** Besides the daemon's frames, the bridge sends the page:
@@ -494,6 +497,9 @@ agents: a shell or a file manager offers only rename and close.
   600 ms for the rest.
 - `{"type": "dirs", "id", "dirs"}`, the answer to the page's `{"type": "dirs", "id"}`: every
   directory `prefix o` lists, best first, each `{path, shown, note}`, gathered off the runtime.
+- `{"type": "made", "id", "path", "made", "error"}`, the answer to the page's
+  `{"type": "make", "id", "path"}`: the bridge makes the directory and those above it on the
+  daemon's machine; `made` is false when it was there already, `error` a sentence otherwise.
 
 The bridge says `hello` as client `web` and subscribes without a directory; request ids from 2^52
 up are its own. The page sends the key as `{"token": "…"}`; a wrong or late key closes the socket

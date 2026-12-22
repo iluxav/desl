@@ -1520,10 +1520,20 @@ impl Client {
                 f.cursor = 0;
             }
             SKey::Enter => {
-                let Some((dir, _)) = f.matches().get(f.cursor).cloned() else {
+                let Some((dir, kind)) = f.matches().get(f.cursor).cloned() else {
                     return self.notice("No directory matches. Type a path like ~/src/app, or esc to cancel.");
                 };
                 let shown = f.tilde(&dir);
+                if kind == crate::finder::Kind::New
+                    && let Err(e) = crate::finder::make(&dir, std::env::var_os("HOME").map(PathBuf::from).as_deref())
+                {
+                    return self.notice(&e);
+                }
+                let what = if kind == crate::finder::Kind::New {
+                    format!("Made {shown} and opened a shell in it")
+                } else {
+                    format!("A shell in {shown}")
+                };
                 self.finder = None;
                 let command = Command::NewThread {
                     cwd: dir.to_string_lossy().into_owned(),
@@ -1534,7 +1544,7 @@ impl Client {
                 };
                 let id = self.link.request(command);
                 self.busy = Some(Busy::Create(id));
-                self.notice(&format!("A shell in {shown}. Press {} c to start an agent here.", self.prefix_label));
+                self.notice(&format!("{what}. Press {} c to start an agent here.", self.prefix_label));
             }
             SKey::Char(_) | SKey::MoveUp | SKey::MoveDown | SKey::PageUp | SKey::PageDown => {}
         }
